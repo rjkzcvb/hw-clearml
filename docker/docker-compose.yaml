@@ -1,0 +1,303 @@
+name: clearml
+
+# Общие настройки своих сервисов (образ из ../lab)
+x-lab: &lab
+  image: hw-clearml-lab
+  restart: unless-stopped
+  networks:
+    - bagel
+    - frontend
+  depends_on:
+    - apiserver
+    - fileserver
+
+x-lab-env: &lab-env
+  CLEARML_WEB_HOST: http://localhost:8080
+  CLEARML_API_HOST: http://localhost:8008
+  CLEARML_FILES_HOST: http://localhost:8081
+  CLEARML_API_ACCESS_KEY: ${CLEARML_AGENT_ACCESS_KEY}
+  CLEARML_API_SECRET_KEY: ${CLEARML_AGENT_SECRET_KEY}
+
+services:
+
+  apiserver:
+    hostname: apiserver
+    command:
+    - apiserver
+    container_name: clearml-apiserver
+    image: allegroai/clearml:2.0.0
+    platform: linux/amd64
+    restart: unless-stopped
+    volumes:
+    - logs:/var/log/clearml
+    - ./clearml_config:/opt/clearml/config
+    - data_fileserver:/mnt/fileserver
+    depends_on:
+      - redis
+      - mongo
+      - elasticsearch
+      - fileserver
+    environment:
+      CLEARML_ELASTIC_SERVICE_HOST: elasticsearch
+      CLEARML_ELASTIC_SERVICE_PORT: 9200
+      CLEARML_MONGODB_SERVICE_HOST: mongo
+      CLEARML_MONGODB_SERVICE_PORT: 27017
+      CLEARML_REDIS_SERVICE_HOST: redis
+      CLEARML_REDIS_SERVICE_PORT: 6379
+      CLEARML_SERVER_DEPLOYMENT_TYPE: linux
+      CLEARML__apiserver__files__default_storage__fileserver: "http://fileserver:8081"
+      CLEARML__apiserver__files__default_storage__base_url: "http://fileserver:8081"
+      CLEARML__apiserver__pre_populate__enabled: "true"
+      CLEARML__apiserver__pre_populate__zip_files: "/opt/clearml/db-pre-populate"
+      CLEARML__apiserver__pre_populate__artifacts_path: "/mnt/fileserver"
+      CLEARML__services__async_urls_delete__enabled: "true"
+      CLEARML__services__async_urls_delete__fileserver__url_prefixes: "[${CLEARML_FILES_HOST:-http://fileserver:8081}]"
+      CLEARML__secure__credentials__services_agent__user_key: ${CLEARML_AGENT_ACCESS_KEY:-}
+      CLEARML__secure__credentials__services_agent__user_secret: ${CLEARML_AGENT_SECRET_KEY:-}
+      # Встроенные ключи ClearML одинаковы у всех и лежат в открытом коде, заменяем на свои
+      CLEARML__secure__http__session_secret__apiserver: ${SESSION_SECRET}
+      CLEARML__secure__auth__token_secret: ${TOKEN_SECRET}
+      CLEARML__secure__credentials__apiserver__user_key: ${APISERVER_KEY}
+      CLEARML__secure__credentials__apiserver__user_secret: ${APISERVER_SECRET}
+      CLEARML__secure__credentials__fileserver__user_key: ${FILESERVER_KEY}
+      CLEARML__secure__credentials__fileserver__user_secret: ${FILESERVER_SECRET}
+      CLEARML__secure__credentials__webserver__user_key: ${WEBSERVER_KEY}
+      CLEARML__secure__credentials__webserver__user_secret: ${WEBSERVER_SECRET}
+    ports:
+    - "127.0.0.1:8008:8008"
+    networks:
+      - bagel
+      - frontend
+
+  elasticsearch:
+  
+    networks:
+      - bagel
+    container_name: clearml-elastic
+    environment:
+      bootstrap.memory_lock: "true"
+      cluster.name: clearml
+      cluster.routing.allocation.node_initial_primaries_recoveries: "500"
+      cluster.routing.allocation.disk.watermark.low: 500mb
+      cluster.routing.allocation.disk.watermark.high: 500mb
+      cluster.routing.allocation.disk.watermark.flood_stage: 500mb
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+      discovery.type: "single-node"
+      http.compression_level: "7"
+      node.name: clearml
+      reindex.remote.whitelist: "'*.*'"
+      xpack.security.enabled: "false"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    image: elasticsearch:8.17.0
+    restart: unless-stopped
+    volumes:
+      - data_elastic_7:/usr/share/elasticsearch/data
+      - /usr/share/elasticsearch/logs
+
+  fileserver:
+    hostname: fileserver
+    networks:
+      - bagel
+      - frontend
+    command:
+    - fileserver
+    container_name: clearml-fileserver
+    image: allegroai/clearml:2.0.0
+    platform: linux/amd64
+    environment:
+      CLEARML__fileserver__delete__allow_batch: "true"
+      CLEARML__secure__http__session_secret__apiserver: ${SESSION_SECRET}
+      CLEARML__secure__auth__token_secret: ${TOKEN_SECRET}
+      CLEARML__secure__credentials__fileserver__user_key: ${FILESERVER_KEY}
+      CLEARML__secure__credentials__fileserver__user_secret: ${FILESERVER_SECRET}
+    restart: unless-stopped
+    volumes:
+    - logs:/var/log/clearml
+    - data_fileserver:/mnt/fileserver
+    - ./clearml_config:/opt/clearml/config
+    ports:
+    - "127.0.0.1:8081:8081"
+
+  mongo:
+    networks:
+      - bagel
+    container_name: clearml-mongo
+    image: mongo:6.0.19
+    restart: unless-stopped
+    command: --setParameter internalQueryMaxBlockingSortMemoryUsageBytes=196100200
+    volumes:
+    - mongo_db:/data/db
+    - mongo_configdb:/data/configdb
+
+  redis:
+    networks:
+      - bagel
+    container_name: clearml-redis
+    image: redis:6.2
+    restart: unless-stopped
+    volumes:
+    - data_redis:/data
+
+  webserver:
+    hostname: webserver
+    command:
+    - webserver
+    container_name: clearml-webserver
+    environment:
+      CLEARML__apiserver__files__default_storage__fileserver: "http://fileserver:8081"
+    # environment:
+    #  CLEARML_SERVER_SUB_PATH : clearml-web # Allow Clearml to be served with a URL path prefix.
+    image: allegroai/clearml:2.0.0
+    platform: linux/amd64
+    restart: unless-stopped
+    depends_on:
+      - apiserver
+    ports:
+    - "127.0.0.1:8080:80"
+    networks:
+      - bagel
+      - frontend
+
+  async_delete:
+    depends_on:
+      - apiserver
+      - redis
+      - mongo
+      - elasticsearch
+      - fileserver
+    container_name: async_delete
+    image: allegroai/clearml:2.0.0
+    platform: linux/amd64
+    networks:
+      - bagel
+    restart: unless-stopped
+    environment:
+      CLEARML_ELASTIC_SERVICE_HOST: elasticsearch
+      CLEARML_ELASTIC_SERVICE_PORT: 9200
+      CLEARML_MONGODB_SERVICE_HOST: mongo
+      CLEARML_MONGODB_SERVICE_PORT: 27017
+      CLEARML_REDIS_SERVICE_HOST: redis
+      CLEARML_REDIS_SERVICE_PORT: 6379
+      PYTHONPATH: /opt/clearml/apiserver
+      CLEARML__services__async_urls_delete__fileserver__url_prefixes: "[${CLEARML_FILES_HOST:-}]"
+    entrypoint:
+      - python3
+      - -m
+      - jobs.async_urls_delete
+      - --fileserver-host
+      - http://fileserver:8081
+    volumes:
+      - logs:/var/log/clearml
+      - ./clearml_config:/opt/clearml/config
+
+  # --- Лаба: агенты, serving, интерфейс ---
+
+  # Разовые команды (python lab/run.py), сам по себе не запускается
+  tools:
+    <<: *lab
+    build: ../lab
+    restart: "no"
+    profiles: ["tools"]
+    environment:
+      <<: *lab-env
+      CLEARML_API_ACCESS_KEY: ${USER_ACCESS_KEY:-}
+      CLEARML_API_SECRET_KEY: ${USER_SECRET_KEY:-}
+      NIKOLAY_PASSWORD: ${NIKOLAY_PASSWORD:-}
+    volumes:
+      - ../src:/app/src:ro
+      - ../data:/app/data
+      - ./state:/state
+
+  # Очередь services: контроллеры пайплайнов
+  agent-services:
+    <<: *lab
+    container_name: clearml-agent-services
+    environment: &agent-env
+      <<: *lab-env
+      CLEARML_WORKER_ID: "agent:services"
+      # Зависимости уже в образе: не создаём venv на каждую задачу
+      CLEARML_AGENT_SKIP_PIP_VENV_INSTALL: /usr/local/bin/python3
+    command: ["/opt/agent/bin/clearml-agent", "daemon", "--foreground", "--cpu-only", "--create-queue", "--queue", "services"]
+
+  # Очередь default: шаги пайплайнов и обучение
+  agent-worker:
+    <<: *lab
+    container_name: clearml-agent-worker
+    environment:
+      <<: *agent-env
+      CLEARML_WORKER_ID: "agent:worker"
+    command: ["/opt/agent/bin/clearml-agent", "daemon", "--foreground", "--cpu-only", "--create-queue", "--queue", "default"]
+
+  # HTTP API модели: POST /serve/sentiment
+  clearml-serving:
+    <<: *lab
+    container_name: clearml-serving
+    profiles: ["serving"]
+    environment:
+      <<: *lab-env
+      CLEARML_SERVING_TASK_ID: ${SERVING_ID:-}
+      CLEARML_SERVING_POLL_FREQ: "0.2"
+    working_dir: /tmp
+    command: ["uvicorn", "clearml_serving.serving.main:app", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:8082:8080"
+
+  streamlit:
+    <<: *lab
+    container_name: clearml-streamlit
+    profiles: ["serving"]
+    depends_on:
+      - clearml-serving
+    command: ["streamlit", "run", "/app/lab/app.py", "--server.port=8501", "--server.headless=true", "--browser.gatherUsageStats=false"]
+    ports:
+      - "127.0.0.1:8501:8501"
+
+  # Шлюз для внешнего доступа: пропускает в ClearML только чтение.
+  # Без него любой вошедший мог бы поставить свой код в очередь агенту.
+  gateway:
+    image: nginx:1.27-alpine
+    profiles: ["share"]
+    volumes:
+      - ./gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - webserver
+    networks: [frontend]
+
+  # Временные публичные HTTPS-адреса, включаются только через share.sh
+  tunnel-clearml:
+    image: cloudflare/cloudflared:latest
+    profiles: ["share"]
+    command: ["tunnel", "--no-autoupdate", "--url", "http://gateway:80"]
+    networks: [frontend]
+  tunnel-demo:
+    image: cloudflare/cloudflared:latest
+    profiles: ["share"]
+    command: ["tunnel", "--no-autoupdate", "--url", "http://streamlit:8501"]
+    networks: [frontend]
+
+networks:
+  frontend:
+    driver: bridge
+  bagel:
+     driver: bridge
+
+
+volumes:
+  logs:
+    name: clearml_logs
+  data_fileserver:
+    name: clearml_data_fileserver
+  data_redis:
+    name: clearml_data_redis
+  data_elastic_7:
+    name: clearml_data_elastic_7
+  mongo_db:
+    name: clearml_mongo_db
+  mongo_configdb:
+    name: clearml_mongo_configdb

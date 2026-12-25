@@ -1,0 +1,28 @@
+auth {
+    # Логин в веб-интерфейс http://localhost:8080
+    fixed_users {
+        enabled: true
+        pass_hashed: false
+        users: [
+            {
+                username: "nikolay"
+                password: "__NIKOLAY_PASSWORD__"
+                name: "Nikolay"
+            },
+            {
+                username: "teacher"
+                password: "__TEACHER_PASSWORD__"
+                name: "Teacher"
+            },
+        ]
+    }
+}
+
+apiserver {
+    files {
+        default_storage {
+            fileserver: "http://fileserver:8081"
+            base_url: "http://fileserver:8081"
+        }
+    }
+}

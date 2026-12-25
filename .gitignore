@@ -1,0 +1,12 @@
+.venv/
+data/
+docker/.env
+docker/state/
+docker/clearml_config/apiserver.conf
+clearml.conf
+.datasets_done
+__pycache__/
+.DS_Store
+model.pkl
+HOWTO.md
+learn/
